@@ -1,5 +1,6 @@
-﻿using Lab1Api.Data;
-using Lab1Api.Models;
+﻿using Lab1Api.Dtos;
+using Lab1Api.Entities;
+using Lab1Api.Repositories.Contracts;
 using Microsoft.AspNetCore.Mvc;
 
 namespace Lab1Api.Controllers;
@@ -9,82 +10,79 @@ namespace Lab1Api.Controllers;
 [Produces("application/json")]
 public class StudiosController : ControllerBase
 {
-    private readonly InMemoryStorage _storage;
+    private readonly IStudioRepository _studioRepository;
+    private readonly IGameRepository _gameRepository;
 
-    public StudiosController(InMemoryStorage storage)
+    public StudiosController(IStudioRepository studioRepository, IGameRepository gameRepository)
     {
-        _storage = storage;
+        _studioRepository = studioRepository;
+        _gameRepository = gameRepository;
     }
 
     // GET: api/studios
     [HttpGet]
-    [ProducesResponseType<IEnumerable<Studio>>(StatusCodes.Status200OK)]
-    public ActionResult<IEnumerable<Studio>> GetAll()
+    [ProducesResponseType<IEnumerable<StudioOutputDto>>(StatusCodes.Status200OK)]
+    public async Task<ActionResult<IEnumerable<StudioOutputDto>>> GetAll()
     {
-        return Ok(_storage.Studios.Values);
+        var studios = await _studioRepository.GetAllAsync();
+        return Ok(studios.Select(s => s.ToOutputDto()));
     }
 
     // GET: api/studios/1
     [HttpGet("{id:int}")]
-    [ProducesResponseType<Studio>(StatusCodes.Status200OK)]
+    [ProducesResponseType<StudioOutputDto>(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
-    public ActionResult<Studio> GetById(int id)
+    public async Task<ActionResult<StudioOutputDto>> GetById(int id)
     {
-        if (!_storage.Studios.TryGetValue(id, out var studio))
+        var studio = await _studioRepository.FindByIdAsync(id);
+        if (studio is null)
             return NotFound($"Studio with ID {id} was not found.");
 
-        return Ok(studio);
+        return Ok(studio.ToOutputDto());
     }
 
     // POST: api/studios
     [HttpPost]
-    [ProducesResponseType<Studio>(StatusCodes.Status201Created)]
+    [ProducesResponseType<StudioOutputDto>(StatusCodes.Status201Created)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
-    public ActionResult<Studio> Create([FromBody] StudioDto dto)
+    public async Task<ActionResult<StudioOutputDto>> Create([FromBody] StudioInputDto dto)
     {
         var studio = new Studio
         {
-            Id = _storage.GetNextStudioId(),
             Name = dto.Name.Trim(),
             Country = dto.Country.Trim(),
             FoundedYear = dto.FoundedYear
         };
 
-        _storage.Studios[studio.Id] = studio;
-        return CreatedAtAction(nameof(GetById), new { id = studio.Id }, studio);
+        await _studioRepository.AddAsync(studio);
+        return CreatedAtAction(nameof(GetById), new { id = studio.Id }, studio.ToOutputDto());
     }
 
     // PUT: api/studios/1
     [HttpPut("{id:int}")]
-    [ProducesResponseType<Studio>(StatusCodes.Status200OK)]
+    [ProducesResponseType<StudioOutputDto>(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
-    public ActionResult<Studio> Update(int id, [FromBody] StudioDto dto)
+    public async Task<ActionResult<StudioOutputDto>> Update(int id, [FromBody] StudioInputDto dto)
     {
-        if (!_storage.Studios.ContainsKey(id))
+        var studio = await _studioRepository.FindByIdAsync(id);
+        if (studio is null)
             return NotFound($"Studio with ID {id} was not found.");
 
-        var updated = new Studio
-        {
-            Id = id,
-            Name = dto.Name.Trim(),
-            Country = dto.Country.Trim(),
-            FoundedYear = dto.FoundedYear
-        };
+        studio.Name = dto.Name.Trim();
+        studio.Country = dto.Country.Trim();
+        studio.FoundedYear = dto.FoundedYear;
 
-        _storage.Studios[id] = updated;
-        return Ok(updated);
+        await _studioRepository.UpdateAsync(studio);
+        return Ok(studio.ToOutputDto());
     }
 
     // DELETE: api/studios
     [HttpDelete]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
-    public IActionResult DeleteAll()
+    public async Task<IActionResult> DeleteAll()
     {
-        _storage.Studios.Clear();
-        foreach (var game in _storage.Games.Values)
-            game.StudioIds.Clear();
-
+        await _studioRepository.DeleteAllAsync();
         return NoContent();
     }
 
@@ -92,27 +90,26 @@ public class StudiosController : ControllerBase
     [HttpDelete("{id:int}")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
-    public IActionResult DeleteById(int id)
+    public async Task<IActionResult> DeleteById(int id)
     {
-        if (!_storage.Studios.Remove(id))
+        var studio = await _studioRepository.FindByIdAsync(id);
+        if (studio is null)
             return NotFound($"Studio with ID {id} was not found.");
 
-        foreach (var game in _storage.Games.Values)
-            game.StudioIds.Remove(id);
-
+        await _studioRepository.DeleteAsync(studio);
         return NoContent();
     }
 
-    // GET: api/studios/1/games (all games developed by this studio)
+    // GET: api/studios/1/games
     [HttpGet("{id:int}/games")]
-    [ProducesResponseType<IEnumerable<Game>>(StatusCodes.Status200OK)]
+    [ProducesResponseType<IEnumerable<GameOutputDto>>(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
-    public ActionResult<IEnumerable<Game>> GetStudioGames(int id)
+    public async Task<ActionResult<IEnumerable<GameOutputDto>>> GetStudioGames(int id)
     {
-        if (!_storage.Studios.ContainsKey(id))
+        if (!await _studioRepository.ExistsAsync(id))
             return NotFound($"Studio with ID {id} was not found.");
 
-        var games = _storage.Games.Values.Where(g => g.StudioIds.Contains(id));
-        return Ok(games);
+        var games = await _gameRepository.GetByStudioIdAsync(id);
+        return Ok(games.Select(g => g.ToOutputDto()));
     }
 }

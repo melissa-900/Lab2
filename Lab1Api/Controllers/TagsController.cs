@@ -1,5 +1,6 @@
-﻿using Lab1Api.Data;
-using Lab1Api.Models;
+﻿using Lab1Api.Dtos;
+using Lab1Api.Entities;
+using Lab1Api.Repositories.Contracts;
 using Microsoft.AspNetCore.Mvc;
 
 namespace Lab1Api.Controllers;
@@ -9,90 +10,87 @@ namespace Lab1Api.Controllers;
 [Produces("application/json")]
 public class TagsController : ControllerBase
 {
-    private readonly InMemoryStorage _storage;
+    private readonly ITagRepository _tagRepository;
+    private readonly IGameRepository _gameRepository;
 
-    public TagsController(InMemoryStorage storage)
+    public TagsController(ITagRepository tagRepository, IGameRepository gameRepository)
     {
-        _storage = storage;
+        _tagRepository = tagRepository;
+        _gameRepository = gameRepository;
     }
 
     // GET: api/tags
     [HttpGet]
-    [ProducesResponseType<IEnumerable<Tag>>(StatusCodes.Status200OK)]
-    public ActionResult<IEnumerable<Tag>> GetAll()
+    [ProducesResponseType<IEnumerable<TagOutputDto>>(StatusCodes.Status200OK)]
+    public async Task<ActionResult<IEnumerable<TagOutputDto>>> GetAll()
     {
-        return Ok(_storage.Tags.Values);
+        var tags = await _tagRepository.GetAllAsync();
+        return Ok(tags.Select(t => t.ToOutputDto()));
     }
 
     // GET: api/tags/1
     [HttpGet("{id:int}")]
-    [ProducesResponseType<Tag>(StatusCodes.Status200OK)]
+    [ProducesResponseType<TagOutputDto>(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
-    public ActionResult<Tag> GetById(int id)
+    public async Task<ActionResult<TagOutputDto>> GetById(int id)
     {
-        if (!_storage.Tags.TryGetValue(id, out var tag))
+        var tag = await _tagRepository.FindByIdAsync(id);
+        if (tag is null)
             return NotFound($"Tag with ID {id} was not found.");
 
-        return Ok(tag);
+        return Ok(tag.ToOutputDto());
     }
 
     // POST: api/tags
     [HttpPost]
-    [ProducesResponseType<Tag>(StatusCodes.Status201Created)]
+    [ProducesResponseType<TagOutputDto>(StatusCodes.Status201Created)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status409Conflict)]
-    public ActionResult<Tag> Create([FromBody] TagDto dto)
+    public async Task<ActionResult<TagOutputDto>> Create([FromBody] TagInputDto dto)
     {
         var normalizedName = dto.Name.Trim();
-        if (_storage.Tags.Values.Any(t => t.Name.Equals(normalizedName, StringComparison.OrdinalIgnoreCase)))
+        if (await _tagRepository.ExistsByNameAsync(normalizedName))
             return Conflict($"Tag '{normalizedName}' already exists.");
 
         var tag = new Tag
         {
-            Id = _storage.GetNextTagId(),
             Name = normalizedName,
             Category = dto.Category.Trim()
         };
 
-        _storage.Tags[tag.Id] = tag;
-        return CreatedAtAction(nameof(GetById), new { id = tag.Id }, tag);
+        await _tagRepository.AddAsync(tag);
+        return CreatedAtAction(nameof(GetById), new { id = tag.Id }, tag.ToOutputDto());
     }
 
     // PUT: api/tags/1
     [HttpPut("{id:int}")]
-    [ProducesResponseType<Tag>(StatusCodes.Status200OK)]
+    [ProducesResponseType<TagOutputDto>(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     [ProducesResponseType(StatusCodes.Status409Conflict)]
-    public ActionResult<Tag> Update(int id, [FromBody] TagDto dto)
+    public async Task<ActionResult<TagOutputDto>> Update(int id, [FromBody] TagInputDto dto)
     {
-        if (!_storage.Tags.ContainsKey(id))
+        var tag = await _tagRepository.FindByIdAsync(id);
+        if (tag is null)
             return NotFound($"Tag with ID {id} was not found.");
 
         var normalizedName = dto.Name.Trim();
-        if (_storage.Tags.Values.Any(t => t.Id != id && t.Name.Equals(normalizedName, StringComparison.OrdinalIgnoreCase)))
+        if (await _tagRepository.ExistsByNameAsync(normalizedName, excludeId: id))
             return Conflict($"Tag '{normalizedName}' already exists.");
 
-        var updated = new Tag
-        {
-            Id = id,
-            Name = normalizedName,
-            Category = dto.Category.Trim()
-        };
+        tag.Name = normalizedName;
+        tag.Category = dto.Category.Trim();
 
-        _storage.Tags[id] = updated;
-        return Ok(updated);
+        await _tagRepository.UpdateAsync(tag);
+        return Ok(tag.ToOutputDto());
     }
 
     // DELETE: api/tags
     [HttpDelete]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
-    public IActionResult DeleteAll()
+    public async Task<IActionResult> DeleteAll()
     {
-        _storage.Tags.Clear();
-        foreach (var game in _storage.Games.Values)
-            game.TagIds.Clear();
-
+        await _tagRepository.DeleteAllAsync();
         return NoContent();
     }
 
@@ -100,27 +98,26 @@ public class TagsController : ControllerBase
     [HttpDelete("{id:int}")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
-    public IActionResult DeleteById(int id)
+    public async Task<IActionResult> DeleteById(int id)
     {
-        if (!_storage.Tags.Remove(id))
+        var tag = await _tagRepository.FindByIdAsync(id);
+        if (tag is null)
             return NotFound($"Tag with ID {id} was not found.");
 
-        foreach (var game in _storage.Games.Values)
-            game.TagIds.Remove(id);
-
+        await _tagRepository.DeleteAsync(tag);
         return NoContent();
     }
 
-    // GET: api/tags/1/games (all games with this tag)
+    // GET: api/tags/1/games
     [HttpGet("{id:int}/games")]
-    [ProducesResponseType<IEnumerable<Game>>(StatusCodes.Status200OK)]
+    [ProducesResponseType<IEnumerable<GameOutputDto>>(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
-    public ActionResult<IEnumerable<Game>> GetTagGames(int id)
+    public async Task<ActionResult<IEnumerable<GameOutputDto>>> GetTagGames(int id)
     {
-        if (!_storage.Tags.ContainsKey(id))
+        if (!await _tagRepository.ExistsAsync(id))
             return NotFound($"Tag with ID {id} was not found.");
 
-        var games = _storage.Games.Values.Where(g => g.TagIds.Contains(id));
-        return Ok(games);
+        var games = await _gameRepository.GetByTagIdAsync(id);
+        return Ok(games.Select(g => g.ToOutputDto()));
     }
 }

@@ -1,5 +1,6 @@
-﻿using Lab1Api.Data;
-using Lab1Api.Models;
+﻿using Lab1Api.Dtos;
+using Lab1Api.Entities;
+using Lab1Api.Repositories.Contracts;
 using Microsoft.AspNetCore.Mvc;
 
 namespace Lab1Api.Controllers;
@@ -9,104 +10,113 @@ namespace Lab1Api.Controllers;
 [Produces("application/json")]
 public class GamesController : ControllerBase
 {
-    private readonly InMemoryStorage _storage;
+    private readonly IGameRepository _gameRepository;
+    private readonly IStudioRepository _studioRepository;
+    private readonly ITagRepository _tagRepository;
 
-    public GamesController(InMemoryStorage storage)
+    public GamesController(
+        IGameRepository gameRepository,
+        IStudioRepository studioRepository,
+        ITagRepository tagRepository)
     {
-        _storage = storage;
+        _gameRepository = gameRepository;
+        _studioRepository = studioRepository;
+        _tagRepository = tagRepository;
     }
 
     // GET: api/games
     [HttpGet]
-    [ProducesResponseType<IEnumerable<Game>>(StatusCodes.Status200OK)]
-    public ActionResult<IEnumerable<Game>> GetAll()
+    [ProducesResponseType<IEnumerable<GameOutputDto>>(StatusCodes.Status200OK)]
+    public async Task<ActionResult<IEnumerable<GameOutputDto>>> GetAll()
     {
-        return Ok(_storage.Games.Values);
+        var games = await _gameRepository.GetAllWithDetailsAsync();
+        return Ok(games.Select(g => g.ToOutputDto()));
     }
 
     // GET: api/games/1
     [HttpGet("{id:int}")]
-    [ProducesResponseType<Game>(StatusCodes.Status200OK)]
+    [ProducesResponseType<GameOutputDto>(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
-    public ActionResult<Game> GetById(int id)
+    public async Task<ActionResult<GameOutputDto>> GetById(int id)
     {
-        if (!_storage.Games.TryGetValue(id, out var game))
+        var game = await _gameRepository.FindByIdWithDetailsAsync(id);
+        if (game is null)
             return NotFound($"Game with ID {id} was not found.");
 
-        return Ok(game);
+        return Ok(game.ToOutputDto());
     }
 
     // POST: api/games
     [HttpPost]
-    [ProducesResponseType<Game>(StatusCodes.Status201Created)]
+    [ProducesResponseType<GameOutputDto>(StatusCodes.Status201Created)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
-    public ActionResult<Game> Create([FromBody] GameDto dto)
+    public async Task<ActionResult<GameOutputDto>> Create([FromBody] GameInputDto dto)
     {
-        var studioIds = dto.StudioIds.Distinct().ToList();
-        var missingStudioIds = studioIds.Where(sid => !_storage.Studios.ContainsKey(sid)).ToList();
+        var studios = await _studioRepository.FindByIdsAsync(dto.StudioIds);
+        var missingStudioIds = dto.StudioIds.Except(studios.Select(s => s.Id)).ToList();
         if (missingStudioIds.Count > 0)
             return NotFound($"Studios not found for IDs: {string.Join(", ", missingStudioIds)}.");
 
-        var tagIds = dto.TagIds.Distinct().ToList();
-        var missingTagIds = tagIds.Where(tid => !_storage.Tags.ContainsKey(tid)).ToList();
+        var tags = await _tagRepository.FindByIdsAsync(dto.TagIds);
+        var missingTagIds = dto.TagIds.Except(tags.Select(t => t.Id)).ToList();
         if (missingTagIds.Count > 0)
             return NotFound($"Tags not found for IDs: {string.Join(", ", missingTagIds)}.");
 
         var game = new Game
         {
-            Id = _storage.GetNextGameId(),
             Title = dto.Title.Trim(),
             ReleaseYear = dto.ReleaseYear,
             Rating = dto.Rating,
-            StudioIds = studioIds,
-            TagIds = tagIds
+            Studios = studios,
+            Tags = tags
         };
 
-        _storage.Games[game.Id] = game;
-        return CreatedAtAction(nameof(GetById), new { id = game.Id }, game);
+        await _gameRepository.AddAsync(game);
+        return CreatedAtAction(nameof(GetById), new { id = game.Id }, game.ToOutputDto());
     }
 
     // PUT: api/games/1
     [HttpPut("{id:int}")]
-    [ProducesResponseType<Game>(StatusCodes.Status200OK)]
+    [ProducesResponseType<GameOutputDto>(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
-    public ActionResult<Game> Update(int id, [FromBody] GameDto dto)
+    public async Task<ActionResult<GameOutputDto>> Update(int id, [FromBody] GameInputDto dto)
     {
-        if (!_storage.Games.ContainsKey(id))
+        var game = await _gameRepository.FindByIdWithDetailsAsync(id);
+        if (game is null)
             return NotFound($"Game with ID {id} was not found.");
 
-        var studioIds = dto.StudioIds.Distinct().ToList();
-        var missingStudioIds = studioIds.Where(sid => !_storage.Studios.ContainsKey(sid)).ToList();
+        var studios = await _studioRepository.FindByIdsAsync(dto.StudioIds);
+        var missingStudioIds = dto.StudioIds.Except(studios.Select(s => s.Id)).ToList();
         if (missingStudioIds.Count > 0)
             return NotFound($"Studios not found for IDs: {string.Join(", ", missingStudioIds)}.");
 
-        var tagIds = dto.TagIds.Distinct().ToList();
-        var missingTagIds = tagIds.Where(tid => !_storage.Tags.ContainsKey(tid)).ToList();
+        var tags = await _tagRepository.FindByIdsAsync(dto.TagIds);
+        var missingTagIds = dto.TagIds.Except(tags.Select(t => t.Id)).ToList();
         if (missingTagIds.Count > 0)
             return NotFound($"Tags not found for IDs: {string.Join(", ", missingTagIds)}.");
 
-        var updated = new Game
-        {
-            Id = id,
-            Title = dto.Title.Trim(),
-            ReleaseYear = dto.ReleaseYear,
-            Rating = dto.Rating,
-            StudioIds = studioIds,
-            TagIds = tagIds
-        };
+        game.Title = dto.Title.Trim();
+        game.ReleaseYear = dto.ReleaseYear;
+        game.Rating = dto.Rating;
 
-        _storage.Games[id] = updated;
-        return Ok(updated);
+        game.Studios.Clear();
+        game.Studios.AddRange(studios);
+
+        game.Tags.Clear();
+        game.Tags.AddRange(tags);
+
+        await _gameRepository.UpdateAsync(game);
+        return Ok(game.ToOutputDto());
     }
 
     // DELETE: api/games
     [HttpDelete]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
-    public IActionResult DeleteAll()
+    public async Task<IActionResult> DeleteAll()
     {
-        _storage.Games.Clear();
+        await _gameRepository.DeleteAllAsync();
         return NoContent();
     }
 
@@ -114,43 +124,39 @@ public class GamesController : ControllerBase
     [HttpDelete("{id:int}")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
-    public IActionResult DeleteById(int id)
+    public async Task<IActionResult> DeleteById(int id)
     {
-        if (!_storage.Games.Remove(id))
+        var game = await _gameRepository.FindByIdAsync(id);
+        if (game is null)
             return NotFound($"Game with ID {id} was not found.");
 
+        await _gameRepository.DeleteAsync(game);
         return NoContent();
     }
 
-    // GET: api/games/3/studios (all developer studios for this game)
+    // GET: api/games/3/studios
     [HttpGet("{id:int}/studios")]
-    [ProducesResponseType<IEnumerable<Studio>>(StatusCodes.Status200OK)]
+    [ProducesResponseType<IEnumerable<StudioOutputDto>>(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
-    public ActionResult<IEnumerable<Studio>> GetGameStudios(int id)
+    public async Task<ActionResult<IEnumerable<StudioOutputDto>>> GetGameStudios(int id)
     {
-        if (!_storage.Games.TryGetValue(id, out var game))
+        var game = await _gameRepository.FindByIdWithDetailsAsync(id);
+        if (game is null)
             return NotFound($"Game with ID {id} was not found.");
 
-        var studios = game.StudioIds
-            .Where(_storage.Studios.ContainsKey)
-            .Select(sid => _storage.Studios[sid]);
-
-        return Ok(studios);
+        return Ok(game.Studios.Select(s => s.ToOutputDto()));
     }
 
-    // GET: api/games/1/tags (all tags assigned to this game)
+    // GET: api/games/1/tags
     [HttpGet("{id:int}/tags")]
-    [ProducesResponseType<IEnumerable<Tag>>(StatusCodes.Status200OK)]
+    [ProducesResponseType<IEnumerable<TagOutputDto>>(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
-    public ActionResult<IEnumerable<Tag>> GetGameTags(int id)
+    public async Task<ActionResult<IEnumerable<TagOutputDto>>> GetGameTags(int id)
     {
-        if (!_storage.Games.TryGetValue(id, out var game))
+        var game = await _gameRepository.FindByIdWithDetailsAsync(id);
+        if (game is null)
             return NotFound($"Game with ID {id} was not found.");
 
-        var tags = game.TagIds
-            .Where(_storage.Tags.ContainsKey)
-            .Select(tid => _storage.Tags[tid]);
-
-        return Ok(tags);
+        return Ok(game.Tags.Select(t => t.ToOutputDto()));
     }
 }
